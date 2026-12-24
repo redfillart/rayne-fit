@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Розминка з Rayne</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body { min-height: 100dvh; background: #1d1416; color: #fbeee9; font: 18px/1.45 system-ui, sans-serif; display: flex; flex-direction: column; align-items: center; justify-content: space-between; padding: 28px 22px calc(22px + env(safe-area-inset-bottom)); text-align: center; -webkit-user-select: none; user-select: none; }
+  h1 { font-size: 24px; }
+  #msg { min-height: 54px; color: #e6c9bf; margin-top: 8px; max-width: 420px; }
+  #ring { position: relative; width: min(72vw, 300px); aspect-ratio: 1; display: grid; place-items: center; }
+  #ring svg { position: absolute; inset: 0; transform: rotate(-90deg); }
+  #arc { transition: stroke-dashoffset .25s; }
+  #num { font-size: 110px; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
+  #of { color: #e6c9bf; }
+  canvas { width: 100%; max-width: 420px; height: 70px; border-radius: 12px; background: #2a1d20; }
+  .box { width: 100%; max-width: 420px; display: grid; gap: 14px; }
+  .seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  button { font: inherit; border: 0; border-radius: 14px; padding: 13px 8px; min-height: 50px; color: #fbeee9; background: #3a282c; }
+  .seg button[aria-pressed=true] { background: #fbeee9; color: #1d1416; font-weight: 700; }
+  #go { background: #d8402a; color: #fff; font-size: 22px; font-weight: 700; min-height: 64px; }
+  .cap { font-size: 15px; color: #e6c9bf; }
+</style>
+</head>
+<body>
+  <header><h1>10 присідань для Rayne</h1><p id="msg">Візьми телефон обома руками, притисни до грудей і натисни «Почати».</p></header>
+  <div id="ring">
+    <svg viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="46" fill="none" stroke="#3a282c" stroke-width="6"/><circle id="arc" cx="50" cy="50" r="46" fill="none" stroke="#d8402a" stroke-width="6" stroke-linecap="round" stroke-dasharray="289" stroke-dashoffset="289"/></svg>
+    <div><div id="num" aria-live="polite">0</div><div id="of">з 10</div></div>
+  </div>
+  <div class="box">
+    <canvas id="g" width="840" height="140" aria-label="Графік руху"></canvas>
+    <p class="cap">Чутливість</p>
+    <div class="seg" id="sens"><button data-s="0.34">Низька</button><button data-s="0.24" aria-pressed="true">Звичайна</button><button data-s="0.16">Висока</button></div>
+    <button id="go">Почати</button>
+  </div>
+<script>
+// Лічильник: з прискорення рахуємо вертикальну швидкість. Присідання = рух униз, потім рух угору.
+class SquatCounter {
+  constructor(th) { this.th = th; this.reset(); }
+  reset() { this.g = null; this.v = 0; this.state = 'top'; this.t = 0; this.tDown = 0; this.minV = 0; this.last = -9; this.count = 0; }
+  // full — прискорення з гравітацією, lin — без неї (може не бути), dt — секунди. Повертає true на кожен повтор
+  push(full, lin, dt) {
+    dt = Math.min(Math.max(dt, 0.001), 0.1); this.t += dt;
+    const raw = lin ? full.map((x, i) => x - lin[i]) : full;
+    if (!this.g) this.g = raw.slice();
+    const k = 1 - Math.exp(-dt / (lin ? 0.15 : 0.9));
+    this.g = this.g.map((x, i) => x + (raw[i] - x) * k);
+    const n = Math.hypot(...this.g) || 1;
+    const a = lin ? lin.reduce((s, x, i) => s + x * this.g[i], 0) / n : full.reduce((s, x, i) => s + x * this.g[i], 0) / n - n;
+    this.v = (this.v + a * dt) * Math.exp(-dt / 1.6);          // повільне «забування», щоб похибка не накопичувалась
+    if (this.state === 'top') {
+      if (this.v < -this.th) { this.state = 'down'; this.tDown = this.t; }
+    } else {
+      if (this.v < -this.th) this.tLow = this.t;
+      if (this.t - this.tDown > 5) this.state = 'top';
+      else if (this.v > this.th) {
+        const dur = this.t - this.tDown; this.state = 'top';
+        if (dur > 0.45 && this.t - this.last > 1.0) { this.last = this.t; this.count++; return true; }   // коротше — це трясіння, а не присідання
+      }
+    }
+    return false;
+  }
+}
+const GOAL = 10, $ = (id) => document.getElementById(id);
+const sq = new SquatCounter(0.24);
+let running = false, lastT = 0, got = false, lock = null, ac = null; const hist = [];
+function show() { $('num').textContent = sq.count; $('arc').style.strokeDashoffset = 289 * (1 - Math.min(1, sq.count / GOAL)); }
+function beep(f, d) { if (!ac) return; const o = ac.createOscillator(), g = ac.createGain(); o.frequency.value = f; g.gain.setValueAtTime(0.25, ac.currentTime); g.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + d); o.connect(g).connect(ac.destination); o.start(); o.stop(ac.currentTime + d); }
+function buzz(p) { if (navigator.vibrate) navigator.vibrate(p); }
+function draw() {
+  const c = $('g'), x = c.getContext('2d'), W = c.width, H = c.height; x.clearRect(0, 0, W, H);
+  x.strokeStyle = '#6b4a50'; x.lineWidth = 2; for (const s of [-1, 1]) { x.beginPath(); x.moveTo(0, H / 2 - s * sq.th * 60); x.lineTo(W, H / 2 - s * sq.th * 60); x.stroke(); }
+  x.strokeStyle = '#ffb59f'; x.lineWidth = 4; x.beginPath(); hist.forEach((v, i) => x.lineTo(i / 300 * W, H / 2 - Math.max(-1.1, Math.min(1.1, v)) * 60)); x.stroke();
+  if (running) requestAnimationFrame(draw);
+}
+function onMotion(e) {
+  const f = e.accelerationIncludingGravity, l = e.acceleration; if (!f || f.x == null) return;
+  got = true; if (!running) return;
+  const now = e.timeStamp || performance.now(), dt = lastT ? (now - lastT) / 1000 : 0.016; lastT = now;
+  const hit = sq.push([f.x, f.y, f.z], l && l.x != null ? [l.x, l.y, l.z] : null, dt);
+  hist.push(sq.v); if (hist.length > 300) hist.shift();
+  if (hit) { show(); if (sq.count >= GOAL) finish(); else { buzz(90); beep(660, 0.15); } }
+}
+function finish() { stop(); buzz([120, 80, 120, 80, 300]); beep(880, 0.6); $('msg').textContent = 'Зараховано! Ти молодець 💪'; $('go').textContent = 'Ще раз'; }
+function stop() { running = false; if (lock) { lock.release().catch(() => {}); lock = null; } $('go').textContent = 'Почати'; $('go').disabled = false; }
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+$('go').onclick = async () => {
+  if (running) { stop(); $('msg').textContent = 'Зупинено. Нарахувало: ' + sq.count + '.'; return; }
+  try { ac = ac || new (window.AudioContext || window.webkitAudioContext)(); ac.resume(); } catch (e) {}
+  if (!window.DeviceMotionEvent) { $('msg').textContent = 'Цей браузер не дає доступу до датчиків. Відкрий сторінку в Chrome на телефоні.'; return; }
+  if (DeviceMotionEvent.requestPermission) { try { if (await DeviceMotionEvent.requestPermission() !== 'granted') throw 0; } catch (e) { $('msg').textContent = 'Без доступу до датчиків руху я не зможу рахувати. Натисни значок біля адреси сайту, дозволь датчики руху й онови сторінку.'; return; } }
+  $('go').disabled = true; got = false; window.addEventListener('devicemotion', onMotion);
+  try { lock = await navigator.wakeLock.request('screen'); } catch (e) {}
+  sq.reset(); hist.length = 0; show();
+  for (let i = 3; i > 0; i--) { $('msg').textContent = 'Стань рівно… ' + i; beep(440, 0.1); await wait(1000); }
+  if (!got) { stop(); $('msg').textContent = location.protocol === 'https:' ? 'Датчики мовчать. Це точно телефон? Перевір у Chrome: Налаштування → Налаштування сайтів → Датчики руху.' : 'Датчики працюють лише на сайті з https.'; return; }
+  sq.reset(); lastT = 0; running = true; $('go').disabled = false; $('go').textContent = 'Зупинити'; $('msg').textContent = 'Присідай! На кожне присідання телефон завібрує.'; beep(880, 0.2); draw();
+};
+$('sens').onclick = (e) => { const b = e.target.closest('button'); if (!b) return; for (const q of $('sens').children) q.setAttribute('aria-pressed', q === b); sq.th = +b.dataset.s; };
+</script>
+</body>
+</html>
