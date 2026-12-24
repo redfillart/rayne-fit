@@ -7,15 +7,21 @@
 <title>Розминка з Rayne</title>
 <style>
   * { box-sizing: border-box; margin: 0; }
-  body { min-height: 100dvh; background: #1d1416; color: #fbeee9; font: 18px/1.45 system-ui, sans-serif; display: flex; flex-direction: column; align-items: center; justify-content: space-between; padding: 28px 22px calc(22px + env(safe-area-inset-bottom)); text-align: center; -webkit-user-select: none; user-select: none; }
+  body { min-height: 100dvh; background: #1d1416; color: #fbeee9; font: 18px/1.45 system-ui, sans-serif; display: flex; flex-direction: column; align-items: center; justify-content: space-between; padding: 20px 22px calc(22px + env(safe-area-inset-bottom)); text-align: center; -webkit-user-select: none; user-select: none; }
   h1 { font-size: 24px; }
   #msg { min-height: 54px; color: #e6c9bf; margin-top: 8px; max-width: 420px; }
-  #ring { position: relative; width: min(72vw, 300px); aspect-ratio: 1; display: grid; place-items: center; }
+  #stage { flex: 1; width: 100%; max-width: 420px; min-height: 0; display: grid; grid-template-columns: 38% 62%; align-items: center; padding: 6px 0 10px; }
+  #ring { position: relative; width: 100%; aspect-ratio: 1; display: grid; place-items: center; }
   #ring svg { position: absolute; inset: 0; transform: rotate(-90deg); }
   #arc { transition: stroke-dashoffset .25s; }
-  #num { font-size: 110px; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
+  #num { font-size: 60px; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
   #of { color: #e6c9bf; }
-  canvas { width: 100%; max-width: 420px; height: 70px; border-radius: 12px; background: #2a1d20; }
+  #her { position: relative; width: 100%; height: 100%; min-height: 300px; }
+  #add { position: absolute; inset: 0; margin: auto; width: max-content; height: max-content; padding: 16px 20px; border: 2px dashed #6b4a50; border-radius: 14px; }
+  #add[hidden] { display: none; }
+  #add input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; }
+  #rayne { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #g { width: 100%; max-width: 420px; height: 70px; border-radius: 12px; background: #2a1d20; }
   .box { width: 100%; max-width: 420px; display: grid; gap: 14px; }
   .seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
   button { font: inherit; border: 0; border-radius: 14px; padding: 13px 8px; min-height: 50px; color: #fbeee9; background: #3a282c; }
@@ -25,15 +31,15 @@
 </style>
 </head>
 <body>
-  <header><h1>10 присідань для Rayne</h1><p id="msg">Візьми телефон обома руками, притисни до грудей і натисни «Почати».</p></header>
-  <div id="ring">
+  <header><h1>10 присідань для Rayne</h1><p id="msg">Тримай телефон перед собою обома руками. Rayne присідатиме разом з тобою.</p></header>
+  <div id="stage"><div id="ring">
     <svg viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="46" fill="none" stroke="#3a282c" stroke-width="6"/><circle id="arc" cx="50" cy="50" r="46" fill="none" stroke="#d8402a" stroke-width="6" stroke-linecap="round" stroke-dasharray="289" stroke-dashoffset="289"/></svg>
     <div><div id="num" aria-live="polite">0</div><div id="of">з 10</div></div>
-  </div>
+  </div><div id="her"><canvas id="rayne" role="img" aria-label="Rayne присідає разом з тобою"></canvas><label id="add">Додати Rayne<input id="file" type="file"></label></div></div>
   <div class="box">
     <canvas id="g" width="840" height="140" aria-label="Графік руху"></canvas>
     <p class="cap">Чутливість</p>
-    <div class="seg" id="sens"><button data-s="0.34">Низька</button><button data-s="0.24" aria-pressed="true">Звичайна</button><button data-s="0.16">Висока</button></div>
+    <div class="seg" id="sens"><button data-s="0.30">Низька</button><button data-s="0.20" aria-pressed="true">Звичайна</button><button data-s="0.14">Висока</button></div>
     <button id="go">Почати</button>
   </div>
 <script>
@@ -64,8 +70,54 @@ class SquatCounter {
     return false;
   }
 }
+// ===== Rayne: повторює твоє присідання, груди запізнюються за інерцією =====
+const ray = {
+  W: 444, H: 1000, ax: 209.1, cx: 13, cy: 205, cw: 299, ch: 183,
+  hip: 535, knee: 700, ankle: 870, DIP: 112, FULL: 0.30,       // FULL — на скільки метрів треба опуститись для повного присіду
+  want: 0, d: 0, dv: 0, r: 0, rv: 0, acc: 0, hop: -1, t: 0, y: 0, yv: 0,
+  move(v, state, dt) {                                          // швидкість телефона → глибина присіду (0…1)
+    this.want = Math.max(0, Math.min(1.5, this.want - v * dt / this.FULL));
+    if (state === 'top' && v > -sq.th) this.want *= Math.exp(-dt * (Math.abs(v) < sq.th ? 5 : 1.5));   // стоїш рівно — вона теж випрямляється
+  },
+  step(dt) {
+    this.t += dt; if (!running) this.want *= Math.exp(-dt * 5);
+    let goal = this.want < 0.6 ? this.want : 0.6 + 0.4 * (1 - Math.exp(-(this.want - 0.6) / 0.4)), up = 0;   // м'яка зупинка внизу
+    if (this.hop >= 0) {                                        // три радісні стрибки
+      this.hop += dt; const u = this.hop / 0.62, k = Math.floor(u), f = u - k;
+      if (k >= 3) this.hop = -1; else if (f < 0.25) goal = 0.45 * Math.sin(f / 0.25 * Math.PI); else { const q = (f - 0.25) / 0.75; up = 4 * q * (1 - q) * 80 * (1 - k * 0.2); }
+    }
+    const w = 2 * Math.PI * 3.2, v0 = this.dv; this.dv += (w * w * (goal - this.d) - 2 * w * this.dv) * dt; this.d += this.dv * dt;
+    const yv = (up - this.y) / dt, ya = (yv - this.yv) / dt; this.y = up; this.yv = yv;
+    const a = (this.dv - v0) / dt * this.DIP - Math.max(-900, Math.min(900, ya)); this.acc += (a - this.acc) * Math.min(1, dt * 18);
+    const tr = Math.max(-17, Math.min(22, -0.03 * this.acc)) + Math.sin(this.t * 1.7) * 1.2, wr = 2 * Math.PI * 3;
+    this.rv += (wr * wr * (tr - this.r) - 2 * 0.32 * wr * this.rv) * dt; this.r += this.rv * dt;
+  },
+  draw() {
+    const c = $('rayne'), dpr = Math.min(3, devicePixelRatio || 1), cw = c.clientWidth, chh = c.clientHeight; if (!cw || !this.ok) return;
+    if (c.width !== Math.round(cw * dpr) || c.height !== Math.round(chh * dpr)) { c.width = Math.round(cw * dpr); c.height = Math.round(chh * dpr); }
+    const x = c.getContext('2d'), k = Math.min(c.height / (this.H + 110), c.width / (this.W + 40)), d = Math.max(-0.05, Math.min(1.06, this.d)), dip = this.DIP * d;
+    x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, c.width, c.height);
+    const X0 = c.width / 2 - this.W / 2 * k, Y0 = c.height - (this.H + 14) * k;
+    x.fillStyle = 'rgba(0,0,0,.35)'; x.beginPath(); x.ellipse(c.width / 2, Y0 + (this.H - 8) * k, this.W * 0.42 * k * (1 - this.y / 300), 15 * k * (1 - this.y / 300), 0, 0, 7); x.fill();
+    x.setTransform(k, 0, 0, k, X0, Y0 - this.y * k); x.imageSmoothingQuality = 'high';
+    // ноги: стегна стискаються сильніше за гомілки, коліна розходяться, ступні на місці
+    const K = this.knee - this.hip, S = this.ankle - this.knee, K1 = K - dip * 0.68, S1 = S - dip * 0.32, top = this.hip + dip, kn = top + K1, st = 1 / k;
+    const lean = Math.max(0, d) * 0.13;
+    x.drawImage(this.base, 0, this.ankle, this.W, this.H - this.ankle, 0, this.ankle, this.W, this.H - this.ankle);
+    for (let y = top - 1; y < this.ankle; y += st) {
+      const sy = y < kn ? this.hip + (y - top) * K / K1 : this.knee + (y - kn) * S / S1, u = Math.max(0, Math.min(1, (sy - this.hip) / (this.ankle - this.hip)));
+      const wx = 1 + lean * Math.sin(Math.PI * u) ** 1.2;
+      x.drawImage(this.base, 0, Math.max(0, Math.min(this.H - 1, sy)), this.W, 1, this.ax * (1 - wx), y, this.W * wx, st * 1.6);
+    }
+    x.drawImage(this.base, 0, 0, this.W, this.hip + 1, 0, dip, this.W, this.hip + 1);
+    // груди: угору сильніше йде верх, униз — низ
+    const r = this.r, map = (s) => { const t = s / this.ch; return s + r * (0.06 + 0.94 * Math.pow(r < 0 ? 1 - t : t, 1.5)); };
+    let s = 0; const y0 = map(0), y1 = map(this.ch);
+    for (let y = y0; y < y1; y += st) { while (s < this.ch - 1 && map(s + 1) < y) s++; const m0 = map(s), f = (y - m0) / Math.max(0.05, map(s + 1) - m0); x.drawImage(this.chest, 0, Math.min(this.ch - 1, s + Math.max(0, f)), this.cw, 1, this.cx, this.cy + dip + y, this.cw, st * 1.6); }
+  },
+};
 const GOAL = 10, $ = (id) => document.getElementById(id);
-const sq = new SquatCounter(0.24);
+const sq = new SquatCounter(0.20);
 let running = false, lastT = 0, got = false, lock = null, ac = null; const hist = [];
 function show() { $('num').textContent = sq.count; $('arc').style.strokeDashoffset = 289 * (1 - Math.min(1, sq.count / GOAL)); }
 function beep(f, d) { if (!ac) return; const o = ac.createOscillator(), g = ac.createGain(); o.frequency.value = f; g.gain.setValueAtTime(0.25, ac.currentTime); g.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + d); o.connect(g).connect(ac.destination); o.start(); o.stop(ac.currentTime + d); }
@@ -81,10 +133,11 @@ function onMotion(e) {
   got = true; if (!running) return;
   const now = e.timeStamp || performance.now(), dt = lastT ? (now - lastT) / 1000 : 0.016; lastT = now;
   const hit = sq.push([f.x, f.y, f.z], l && l.x != null ? [l.x, l.y, l.z] : null, dt);
+  ray.move(sq.v, sq.state, dt);
   hist.push(sq.v); if (hist.length > 300) hist.shift();
   if (hit) { show(); if (sq.count >= GOAL) finish(); else { buzz(90); beep(660, 0.15); } }
 }
-function finish() { stop(); buzz([120, 80, 120, 80, 300]); beep(880, 0.6); $('msg').textContent = 'Зараховано! Ти молодець 💪'; $('go').textContent = 'Ще раз'; }
+function finish() { stop(); ray.hop = 0; buzz([120, 80, 120, 80, 300]); beep(880, 0.6); $('msg').textContent = 'Зараховано! Ти молодець 💪'; $('go').textContent = 'Ще раз'; }
 function stop() { running = false; if (lock) { lock.release().catch(() => {}); lock = null; } $('go').textContent = 'Почати'; $('go').disabled = false; }
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 $('go').onclick = async () => {
@@ -100,6 +153,21 @@ $('go').onclick = async () => {
   sq.reset(); lastT = 0; running = true; $('go').disabled = false; $('go').textContent = 'Зупинити'; $('msg').textContent = 'Присідай! На кожне присідання телефон завібрує.'; beep(880, 0.2); draw();
 };
 $('sens').onclick = (e) => { const b = e.target.closest('button'); if (!b) return; for (const q of $('sens').children) q.setAttribute('aria-pressed', q === b); sq.th = +b.dataset.s; };
+
+// малюнок живе тільки на телефоні: вибираєш файл один раз, далі сторінка його пам'ятає
+async function loadPack(txt) {
+  const p = JSON.parse(txt); if (!p.base || !p.chest || !p.base.startsWith('data:image/') || !p.chest.startsWith('data:image/')) throw 0;
+  const b = new Image(), c = new Image(); b.src = p.base; c.src = p.chest; await Promise.all([b.decode(), c.decode()]);
+  ray.base = b; ray.chest = c; ray.ok = true; $('add').hidden = true;
+}
+try { const t = localStorage.getItem('pack'); if (t) loadPack(t).catch(() => {}); } catch (e) {}
+$('file').onchange = async (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  try { const t = await f.text(); await loadPack(t); try { localStorage.setItem('pack', t); } catch (_) {} $('msg').textContent = 'Rayne на місці! Натисни «Почати».'; }
+  catch (_) { $('msg').textContent = 'Це не той файл. Потрібен rayne-pack.json.'; }
+  e.target.value = '';
+};
+let prevT = 0; (function loop(t) { let dt = Math.min(0.05, (t - prevT) / 1000 || 0.016); prevT = t; const n = Math.ceil(dt / 0.008); for (let i = 0; i < n; i++) ray.step(dt / n); ray.draw(); requestAnimationFrame(loop); })(0);
 </script>
 </body>
 </html>
