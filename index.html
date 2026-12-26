@@ -33,7 +33,7 @@
 </style>
 </head>
 <body>
-  <header><h1>10 присідань для Rayne</h1><p id="msg">Тримай телефон перед собою обома руками. Rayne присідатиме разом з тобою.</p><div id="code" hidden></div></header>
+  <header><h1>10 присідань для Rayne</h1><p id="msg">Тримай телефон перед собою обома руками. Присідай, а Rayne повторюватиме за тобою.</p><div id="code" hidden></div></header>
   <div id="stage"><div id="ring">
     <svg viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="46" fill="none" stroke="#3a282c" stroke-width="6"/><circle id="arc" cx="50" cy="50" r="46" fill="none" stroke="#d8402a" stroke-width="6" stroke-linecap="round" stroke-dasharray="289" stroke-dashoffset="289"/></svg>
     <div><div id="num" aria-live="polite">0</div><div id="of">з 10</div></div>
@@ -140,6 +140,7 @@ class SquatCounter {
     this.g = this.g.map((x, i) => x + (raw[i] - x) * k);
     const n = Math.hypot(...this.g) || 1;
     const a = lin ? lin.reduce((s, x, i) => s + x * this.g[i], 0) / n : full.reduce((s, x, i) => s + x * this.g[i], 0) / n - n;
+    this.a = a;
     this.v = (this.v + a * dt) * Math.exp(-dt / 1.6);          // повільне «забування», щоб похибка не накопичувалась
     if (this.state === 'top') {
       if (this.v < -this.th) { this.state = 'down'; this.tDown = this.t; }
@@ -154,38 +155,55 @@ class SquatCounter {
     return false;
   }
 }
-// ===== Rayne: та сама анімація, що на комп'ютері. До старту показує, як присідати, далі повторює тебе =====
-// темп показу (секунди): вниз, пауза внизу, вгору, пауза стоячи; RUSH — у скільки разів швидше внизу
-const DEMO = { down: 0.5, hold: 0.5, up: 0.41, rest: 0.8, RUSH: 2.7 };
+// ===== Rayne: присідає тільки разом з тобою. Без руху стоїть і тримає рівновагу проти нахилу телефона =====
+// down/up: скільки секунд вона сама опускається й встає (RUSH — у скільки разів швидше внизу);
+// wait: скільки секунд твій рух має тривати, щоб вона в нього повірила; LEAN: як сильно хилиться проти телефона
+// SWAY: на скільки груди відхиляються від нахилу; SHAKE: як сильно відгукуються на струс (0 — ніяк)
+const MOVE = { down: 0.65, up: 0.55, RUSH: 2.7, wait: 0.16, LEAN: 0.6, SWAY: 65, SHAKE: 90 };
 const path = (() => {
   const N = 200, cl = (t) => Math.max(0, Math.min(1, t)), sm = (t) => { t = cl(t); return t * t * (3 - 2 * t); }, a = [0];
-  for (let i = 0; i < N; i++) { const t = (i + 0.5) / N; a.push(a[i] + sm(t / 0.14) * (1 + (DEMO.RUSH - 1) * sm((t - 0.42) / 0.46)) * (1 - sm((t - 0.86) / 0.14))); }
+  for (let i = 0; i < N; i++) { const t = (i + 0.5) / N; a.push(a[i] + sm(t / 0.14) * (1 + (MOVE.RUSH - 1) * sm((t - 0.42) / 0.46)) * (1 - sm((t - 0.86) / 0.14))); }
   return (v) => { const x = cl(v) * N, i = Math.min(N - 1, Math.floor(x)); return (a[i] + (a[i + 1] - a[i]) * (x - i)) / a[N]; };
 })();
 const ray = {
-  FULL: 0.30,                                                   // на скільки метрів треба опуститись для повного присіду
-  want: 0, d: 0, dv: 0, y: 0, hop: -1, demo: 0, p: null, ok: false,
-  move(v, state, dt) {                                          // швидкість телефона → глибина присіду (0…1)
-    this.want = Math.max(0, Math.min(1.5, this.want - v * dt / this.FULL));
-    if (state === 'top' && v > -sq.th) this.want *= Math.exp(-dt * (Math.abs(v) < sq.th ? 5 : 1.5));   // стоїш рівно — вона теж випрямляється
+  low: false, u: 0, tDown: 0, tUp: 0, quiet: 0,                 // low — куди вона зараз рухається, u — де вона на цьому шляху (0…1)
+  v: 0, still: 0, d: 0, dv: 0, y: 0, hop: -1, t: 0, gx: 0, gy: 0, lean: 0, lv: 0, bx: 0, bv: 0, p: null, ok: false,
+  move(a, state, dt) {                                          // прискорення телефона → коли присідати й коли вставати
+    // своя швидкість: коли телефон завмер, вона обнуляється, тож зупинка внизу не схожа на рух угору
+    this.still = Math.abs(a) < 0.25 ? this.still + dt : 0;
+    this.v = this.still > 0.45 ? 0 : (this.v + a * dt) * Math.exp(-dt / 4);
+    const v = this.v, th = sq.th * 0.8;
+    this.tDown = v < -th ? this.tDown + dt : 0; this.tUp = v > th ? this.tUp + dt : 0;
+    if (this.tDown >= MOVE.wait) this.low = true; else if (this.tUp >= MOVE.wait) this.low = false;
+    this.quiet = state === 'top' && Math.abs(v) < th * 0.6 ? this.quiet + dt : 0;
+    if (this.quiet > 1.5) this.low = false;                     // ти вже стоїш, а вона ще внизу — встає
   },
+  shake(x, y, dt) {                                             // струс телефона: груди злегка відгукуються
+    if (!this.ok) return; const c = (v) => Math.abs(v) < 0.35 ? 0 : Math.max(-7, Math.min(7, v));
+    this.p.xv -= c(x) * dt * MOVE.SHAKE; this.p.rv += c(y) * dt * MOVE.SHAKE * 2;
+  },
+  tilt(x, y, dt) { const k = Math.min(1, dt * 8); this.gx += (x - this.gx) * k; this.gy += (y - this.gy) * k; },
   step(dt) {
     if (!this.ok) return;
-    let goal = 0, up = 0, w = 2 * Math.PI * 3.2;
-    if (running) { this.demo = 0; goal = this.want < 0.6 ? this.want : 0.6 + 0.4 * (1 - Math.exp(-(this.want - 0.6) / 0.4)); }   // м'яка зупинка внизу
-    else {
-      this.want = 0;
-      if (this.hop >= 0) {                                      // три радісні стрибки
-        this.hop += dt; const u = this.hop / 0.62, k = Math.floor(u), f = u - k;
-        if (k >= 3) { this.hop = -1; this.demo = 0; } else if (f < 0.25) goal = 0.45 * Math.sin(f / 0.25 * Math.PI); else { const q = (f - 0.25) / 0.75; up = 4 * q * (1 - q) * 80 * (1 - k * 0.2); }
-      } else if (!waiting) {
-        this.demo += dt; const c = DEMO.down + DEMO.hold + DEMO.up + DEMO.rest, u = (this.demo - 0.9) % c;
-        if (this.demo > 0.9) goal = u < DEMO.down ? path(u / DEMO.down) : u < DEMO.down + DEMO.hold ? 1 : path(1 - (u - DEMO.down - DEMO.hold) / DEMO.up);
-        w = 2 * Math.PI * 12;                                    // показ іде точно за темпом
-      }
+    this.t += dt; if (!running) { this.low = false; this.tDown = this.tUp = this.v = this.still = 0; }
+    this.u = Math.max(0, Math.min(1, this.u + (this.low ? dt / MOVE.down : -dt / MOVE.up)));
+    let goal = path(this.u), up = 0;
+    if (this.hop >= 0) {                                        // три радісні стрибки
+      this.hop += dt; const u = this.hop / 0.62, k = Math.floor(u), f = u - k;
+      if (k >= 3) this.hop = -1; else if (f < 0.25) goal = Math.max(goal, 0.45 * Math.sin(f / 0.25 * Math.PI)); else { const q = (f - 0.25) / 0.75; up = 4 * q * (1 - q) * 80 * (1 - k * 0.2); }
     }
-    this.dv += (w * w * (goal - this.d) - 2 * w * this.dv) * dt; this.d += this.dv * dt; this.y = up;
+    const w = 2 * Math.PI * 12; this.dv += (w * w * (goal - this.d) - 2 * w * this.dv) * dt; this.d += this.dv * dt; this.y = up;
     this.p.step(Math.max(0, Math.min(1, this.d)), dt, up);
+    // рівновага: телефон хилиться ліворуч — вона праворуч, з легким погойдуванням
+    let want = 0, side = 0;
+    if (!running && Math.hypot(this.gx, this.gy) > 4) {          // телефон не лежить горизонтально
+      const s = this.gy < 0 ? -1 : 1, a = Math.atan2(this.gx * s, Math.abs(this.gy));
+      want = Math.max(-0.11, Math.min(0.11, a * MOVE.LEAN)) + 0.005 * Math.sin(this.t * 1.4);
+      side = -Math.max(-0.2, Math.min(0.2, a)) * MOVE.SWAY;       // груди — у бік нахилу телефона, трохи із запізненням
+    }
+    const wl = 2 * Math.PI * 1.3; this.lv += (wl * wl * (want - this.lean) - 2 * 0.35 * wl * this.lv) * dt; this.lean += this.lv * dt;
+    const wb = 2 * Math.PI * 1.7; this.bv += (wb * wb * (side - this.bx) - 2 * 0.25 * wb * this.bv) * dt; this.bx += this.bv * dt;
+    this.p.xv -= this.lv * dt * 260;                             // груди трохи запізнюються за корпусом
   },
   draw() {
     const c = $('rayne'), dpr = Math.min(2, devicePixelRatio || 1), cw = c.clientWidth, chh = c.clientHeight; if (!cw || !this.ok) return;
@@ -194,14 +212,14 @@ const ray = {
     x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, c.width, c.height);
     const X0 = c.width / 2 - SQUAT.AX * k, Y0 = c.height - (SQUAT.FLOOR + 14) * k;
     x.fillStyle = 'rgba(0,0,0,.35)'; x.beginPath(); x.ellipse(c.width / 2, Y0 + (SQUAT.FLOOR - 6) * k, 170 * k * (1 + 0.3 * d) * (1 - this.y / 300), 15 * k * (1 - this.y / 300), 0, 0, 7); x.fill();
-    x.setTransform(k, 0, 0, k, X0, Y0 - this.y * k); SQUAT.draw(x, d, this.p);
+    x.setTransform(k, 0, 0, k, X0, Y0 - this.y * k); x.transform(1, 0, -this.lean, 1, this.lean * SQUAT.FLOOR, 0); SQUAT.draw(x, d, { ...this.p, x: this.p.x + this.bx });   // ступні на місці, хилиться корпус
   },
 };
 function fitCode(key) { let h = 2166136261; for (const c of 'rayne' + key) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619) >>> 0; } h ^= h >>> 15; return String((h >>> 0) % 10000).padStart(4, '0'); }
 const fitKey = () => (location.hash.match(/k=([A-Z0-9]{4,12})/) || [])[1];
 const GOAL = 10, $ = (id) => document.getElementById(id);
 const sq = new SquatCounter(0.20);
-let waiting = false, running = false, lastT = 0, got = false, lock = null, ac = null; const hist = [];
+let running = false, lastT = 0, got = false, lock = null, ac = null; const hist = [];
 function show() { $('num').textContent = sq.count; $('arc').style.strokeDashoffset = 289 * (1 - Math.min(1, sq.count / GOAL)); }
 function beep(f, d) { if (!ac) return; const o = ac.createOscillator(), g = ac.createGain(); o.frequency.value = f; g.gain.setValueAtTime(0.25, ac.currentTime); g.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + d); o.connect(g).connect(ac.destination); o.start(); o.stop(ac.currentTime + d); }
 function buzz(p) { if (navigator.vibrate) navigator.vibrate(p); }
@@ -213,10 +231,12 @@ function draw() {
 }
 function onMotion(e) {
   const f = e.accelerationIncludingGravity, l = e.acceleration; if (!f || f.x == null) return;
-  got = true; if (!running) return;
-  const now = e.timeStamp || performance.now(), dt = lastT ? (now - lastT) / 1000 : 0.016; lastT = now;
+  got = true;
+  const now = e.timeStamp || performance.now(), dt = Math.min(0.1, Math.max(0.001, lastT ? (now - lastT) / 1000 : 0.016)); lastT = now;
+  ray.tilt(f.x, f.y, dt);
+  if (!running) { if (l && l.x != null) ray.shake(l.x, l.y, dt); return; }
   const hit = sq.push([f.x, f.y, f.z], l && l.x != null ? [l.x, l.y, l.z] : null, dt);
-  ray.move(sq.v, sq.state, dt);
+  ray.move(sq.a, sq.state, dt);
   hist.push(sq.v); if (hist.length > 300) hist.shift();
   if (hit) { show(); if (sq.count >= GOAL) finish(); else { buzz(90); beep(660, 0.15); } }
 }
@@ -232,9 +252,8 @@ $('go').onclick = async () => {
   if (DeviceMotionEvent.requestPermission) { try { if (await DeviceMotionEvent.requestPermission() !== 'granted') throw 0; } catch (e) { $('msg').textContent = 'Без доступу до датчиків руху я не зможу рахувати. Натисни значок біля адреси сайту, дозволь датчики руху й онови сторінку.'; return; } }
   $('go').disabled = true; got = false; window.addEventListener('devicemotion', onMotion);
   try { lock = await navigator.wakeLock.request('screen'); } catch (e) {}
-  sq.reset(); hist.length = 0; show(); $('code').hidden = true; waiting = true; ray.hop = -1;
+  sq.reset(); hist.length = 0; show(); $('code').hidden = true; ray.hop = -1;
   for (let i = 3; i > 0; i--) { $('msg').textContent = 'Стань рівно… ' + i; beep(440, 0.1); await wait(1000); }
-  waiting = false;
   if (!got) { stop(); $('msg').textContent = location.protocol === 'https:' ? 'Датчики мовчать. Це точно телефон? Перевір у Chrome: Налаштування → Налаштування сайтів → Датчики руху.' : 'Датчики працюють лише на сайті з https.'; return; }
   sq.reset(); lastT = 0; running = true; $('go').disabled = false; $('go').textContent = 'Зупинити'; $('msg').textContent = 'Присідай! На кожне присідання телефон завібрує.'; beep(880, 0.2); draw();
 };
@@ -252,6 +271,7 @@ $('file').onchange = async (e) => {
   catch (_) { $('msg').textContent = 'Це не той файл. Потрібен rayne-pack.json.'; }
   e.target.value = '';
 };
+window.addEventListener('devicemotion', onMotion);                 // нахил видно одразу (на iPhone — після «Почати»)
 let prevT = 0; (function loop(t) { let dt = Math.min(0.05, (t - prevT) / 1000 || 0.016); prevT = t; const n = Math.ceil(dt / 0.008); for (let i = 0; i < n; i++) ray.step(dt / n); ray.draw(); requestAnimationFrame(loop); })(0);
 </script>
 </body>
