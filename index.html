@@ -4,7 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex">
-<title>Розминка з Rayne</title>
+<title>Rayne</title>
+<meta name="theme-color" content="#1d1416"><meta name="mobile-web-app-capable" content="yes"><meta name="referrer" content="no-referrer">
 <style>
   * { box-sizing: border-box; margin: 0; }
   body { min-height: 100dvh; background: #1d1416; color: #fbeee9; font: 18px/1.45 system-ui, sans-serif; display: flex; flex-direction: column; align-items: center; justify-content: space-between; padding: 20px 22px calc(22px + env(safe-area-inset-bottom)); text-align: center; -webkit-user-select: none; user-select: none; }
@@ -30,9 +31,25 @@
   .seg button[aria-pressed=true] { background: #fbeee9; color: #1d1416; font-weight: 700; }
   #go { background: #d8402a; color: #fff; font-size: 22px; font-weight: 700; min-height: 64px; }
   .cap { font-size: 15px; color: #e6c9bf; }
+  /* одна сторінка: пульт гучності або присідання */
+  #squats { display: contents; } body.remote #squats { display: none; }
+  #remote { display: none; } body.remote #remote { display: flex; flex-direction: column; gap: 12px; flex: 1; width: 100%; max-width: 420px; height: calc(100dvh - 42px); touch-action: none; }
+  #remote button.k { flex: 3; font-size: 64px; border-radius: 26px; touch-action: none; } #rUp { background: #3a1c1c; } #rDown { background: #17242f; }
+  #remote button.k.on { filter: brightness(1.7); }
+  #rMute { flex: 1; font-size: 24px; touch-action: none; } #rMute.muted { background: #5a4310; color: #ffd98a; }
+  #rNum { font-size: 56px; font-weight: 800; } #rMsg { font-size: 15px; color: #e6c9bf; margin-left: 10px; }
+  .sw { font-size: 14px; min-height: 40px; padding: 8px 14px; } #toRemote[hidden] { display: none; }
 </style>
 </head>
 <body>
+<div id="remote">
+  <button class="k" id="rUp">＋</button>
+  <div><span id="rNum">—</span><span id="rMsg">з'єднуюсь…</span></div>
+  <button class="k" id="rDown">−</button>
+  <button id="rMute">Без звуку</button>
+  <button class="sw" id="toSquats">Присідання</button>
+</div>
+<div id="squats">
   <header><h1>10 присідань для Rayne</h1><p id="msg">Тримай телефон перед собою обома руками. Присідай, а Rayne повторюватиме за тобою.</p><div id="code" hidden></div></header>
   <div id="stage"><div id="ring">
     <svg viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="46" fill="none" stroke="#3a282c" stroke-width="6"/><circle id="arc" cx="50" cy="50" r="46" fill="none" stroke="#d8402a" stroke-width="6" stroke-linecap="round" stroke-dasharray="289" stroke-dashoffset="289"/></svg>
@@ -43,7 +60,9 @@
     <p class="cap">Чутливість</p>
     <div class="seg" id="sens"><button data-s="0.30">Низька</button><button data-s="0.20" aria-pressed="true">Звичайна</button><button data-s="0.14">Висока</button></div>
     <button id="go">Почати</button>
+    <button class="sw" id="toRemote" hidden>← Пульт гучності</button>
   </div>
+</div>
 <script>
 // Присідання: три намальовані пози ніг (стоїть, напівприсід, присід) і один спільний верх; між позами ноги м'яко стискаються й розтягуються. Малюнок — squat.png (усі шари разом).
 const SQUAT = (() => {
@@ -221,7 +240,8 @@ const ray = {
   },
 };
 function fitCode(key) { let h = 2166136261; for (const c of 'rayne' + key) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619) >>> 0; } h ^= h >>> 15; return String((h >>> 0) % 10000).padStart(4, '0'); }
-const fitKey = () => (location.hash.match(/k=([A-Z0-9]{4,12})/) || [])[1];
+let pcFit = '';                                              // ключ, який прислав комп'ютер через пульт
+const fitKey = () => pcFit || (location.hash.match(/k=([A-Z0-9]{4,12})/) || [])[1];
 const GOAL = 10, $ = (id) => document.getElementById(id);
 const sq = new SquatCounter(0.20);
 let running = false, lastT = 0, got = false, lock = null, ac = null; const hist = [];
@@ -278,6 +298,91 @@ $('file').onchange = async (e) => {
 };
 window.addEventListener('devicemotion', onMotion);                 // нахил видно одразу (на iPhone — після «Почати»)
 let prevT = 0; (function loop(t) { let dt = Math.min(0.05, (t - prevT) / 1000 || 0.016); prevT = t; const n = Math.ceil(dt / 0.008); for (let i = 0; i < n; i++) ray.step(dt / n); ray.draw(); requestAnimationFrame(loop); })(0);
+</script>
+<script>
+// ===== пульт гучності: зашифровані повідомлення через сервер-посередник; ключ живе лише в QR і в цьому телефоні =====
+(() => {
+  const BROKER = 'wss://broker.emqx.io:8084/mqtt';
+  let secret = (location.hash.match(/r=([A-Za-z0-9_-]{16,64})/) || [])[1];
+  try { if (secret) localStorage.setItem('rayne_r', secret); else secret = localStorage.getItem('rayne_r') || ''; } catch (e) {}
+  if (!secret) return;
+  const enc = new TextEncoder(), dec = new TextDecoder(), me = Math.random().toString(36).slice(2, 10);
+  const baseMsg = $('msg').textContent;
+  let ws = null, key = null, topicBase = '', ready = false, retry = 0, sid = '', n = 0, heard = 0, asked = 0, acc = new Uint8Array(0), manual = false, shownFit = '';
+  const view = (r) => { document.body.classList.toggle('remote', r); if (!r) window.dispatchEvent(new Event('resize')); };
+  $('toRemote').hidden = false; view(!/k=/.test(location.hash));
+  $('toSquats').onclick = () => { manual = true; view(false); };
+  $('toRemote').onclick = () => { manual = true; if (running) stop(); view(true); };
+  const sha = async (t) => new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(t)));
+  const cat = (...a) => { const o = new Uint8Array(a.reduce((s, x) => s + x.length, 0)); let i = 0; for (const x of a) { o.set(x, i); i += x.length; } return o; };
+  const str = (t) => { const b = enc.encode(t); return cat([b.length >> 8, b.length & 255], b); };
+  const packet = (type, body) => { const len = []; let v = body.length; do { let d = v % 128; v = Math.floor(v / 128); if (v) d |= 128; len.push(d); } while (v); return cat([type], len, body); };
+  async function send(obj) {
+    if (!ready) return;
+    const iv = crypto.getRandomValues(new Uint8Array(12)), c = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc.encode('c') }, key, enc.encode(JSON.stringify(obj)));
+    if (ready) ws.send(packet(0x30, cat(str(topicBase + '/c'), iv, new Uint8Array(c))));
+  }
+  const cmd = (d) => { if (!sid) return hello(); send({ d, sid, c: me, n: ++n }); };
+  const hello = () => { asked = Date.now(); send({ d: 'hello' }); };
+  async function state(buf) {
+    let s; try { s = JSON.parse(dec.decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: buf.subarray(0, 12), additionalData: enc.encode('s') }, key, buf.subarray(12)))); } catch (e) { return; }
+    heard = Date.now(); if (s.sid !== sid) { sid = s.sid; n = 0; }
+    $('rNum').textContent = s.level == null ? '—' : s.level; $('rMsg').textContent = s.mute ? 'вимкнено' : '%';
+    $('rMute').classList.toggle('muted', s.mute); $('rMute').textContent = s.mute ? 'Увімкнути звук' : 'Без звуку';
+    const fit = /^[A-Z0-9]{4,12}$/.test(s.fit || '') ? s.fit : '';
+    if (fit !== shownFit) {
+      shownFit = fit;
+      if (fit) { pcFit = fit; manual = false; view(false); $('code').hidden = true; $('go').textContent = 'Почати'; $('msg').textContent = 'Rayne кличе присідати! Тисни «Почати».'; if (navigator.vibrate) navigator.vibrate([150, 80, 150]); }
+      else if (!running) { pcFit = ''; $('msg').textContent = baseMsg; if (!manual) setTimeout(() => { if (!shownFit && !running) { $('code').hidden = true; view(true); } }, 2500); }
+    }
+  }
+  function feed(d) {
+    acc = cat(acc, d);
+    for (;;) {
+      let len = 0, mul = 1, i = 1, b = 128;
+      while (b & 128) { if (i >= acc.length || i > 4) return; b = acc[i++]; len += (b & 127) * mul; mul *= 128; }
+      if (len > 8192) { ws.close(); return; }
+      if (acc.length < i + len) return;
+      const type = acc[0] >> 4, flags = acc[0] & 15, body = acc.slice(i, i + len); acc = acc.slice(i + len);
+      if (type === 2) { if (body[1] !== 0) { ws.close(); return; } ws.send(packet(0x82, cat([0, 1], str(topicBase + '/s'), [0]))); }
+      else if (type === 9) { ready = true; retry = 0; hello(); }
+      else if (type === 3 && !(flags & 1)) { const tl = body[0] * 256 + body[1]; state(body.slice(2 + tl + (flags & 6 ? 2 : 0))); }
+    }
+  }
+  function connect() {
+    if (ws || document.hidden) return;
+    const s = ws = new WebSocket(BROKER, 'mqtt'); s.binaryType = 'arraybuffer'; acc = new Uint8Array(0);
+    s.onopen = () => s.send(packet(0x10, cat(str('MQTT'), [4, 2, 0, 60], str('rayne-p-' + me + Date.now().toString(36)))));
+    s.onmessage = (e) => { if (ws === s) feed(new Uint8Array(e.data)); };
+    s.onclose = () => { if (ws !== s) return; ws = null; ready = false; setTimeout(connect, Math.min(15000, 1000 * 2 ** retry++)); };
+  }
+  function drop() { const s = ws; ws = null; ready = false; if (s) s.close(); }
+  let hold = 0, rep = 0;
+  const release = () => { clearTimeout(hold); clearInterval(rep); document.querySelectorAll('#remote .on').forEach((b) => b.classList.remove('on')); };
+  for (const [id, d] of [['rUp', 'up'], ['rDown', 'down'], ['rMute', 'mute']]) {
+    const b = $(id);
+    b.addEventListener('pointerdown', () => {
+      release(); b.classList.add('on'); cmd(d); if (navigator.vibrate) navigator.vibrate(15);
+      if (d !== 'mute') hold = setTimeout(() => { rep = setInterval(() => cmd(d), 170); }, 450);   // тримаєш — крутить далі
+    });
+    for (const e of ['pointerup', 'pointercancel', 'pointerleave']) b.addEventListener(e, release);
+  }
+  addEventListener('contextmenu', (e) => e.preventDefault());
+  document.addEventListener('visibilitychange', () => { release(); if (document.hidden) { if (!running) drop(); } else { heard = Date.now(); if (ready) hello(); else connect(); } });
+  setInterval(() => {
+    if (document.hidden) return;
+    if (ready) { if (Date.now() - asked > 3900) hello(); if (Date.now() - asked > 100 && Date.now() - heard > 40000) drop(), connect(); }
+    else if (ws) ws.readyState > 1 && drop();
+    else connect();
+    if (Date.now() - heard > 12000) { $('rNum').textContent = '—'; $('rMsg').textContent = 'комп\'ютер не відповідає'; }
+  }, 1000);
+  (async () => {
+    if (!window.crypto || !crypto.subtle) { $('rMsg').textContent = 'відкрий сторінку через https'; return; }
+    const hex = (a) => [...a].map((x) => x.toString(16).padStart(2, '0')).join('');
+    key = await crypto.subtle.importKey('raw', await sha('key:' + secret), 'AES-GCM', false, ['encrypt', 'decrypt']);
+    topicBase = 'rayne/' + hex(await sha('topic:' + secret)).slice(0, 32); heard = Date.now(); connect();
+  })();
+})();
 </script>
 </body>
 </html>
