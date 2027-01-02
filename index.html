@@ -38,6 +38,12 @@
   #remote button.k.on { filter: brightness(1.7); }
   #rMute { flex: 1; font-size: 24px; touch-action: none; } #rMute.muted { background: #5a4310; color: #ffd98a; }
   #rNum { font-size: 56px; font-weight: 800; } #rMsg { font-size: 15px; color: #e6c9bf; margin-left: 10px; }
+  #sleep { display: none; } body.sleep #squats, body.sleep #remote { display: none; }
+  body.sleep #sleep { display: flex; flex-direction: column; justify-content: center; gap: 14px; flex: 1; width: 100%; max-width: 420px; }
+  #sleep .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; } #sleep .two button { font-size: 22px; min-height: 76px; }
+  #sleep .own { display: grid; grid-template-columns: 1fr auto; gap: 10px; }
+  #mins { min-width: 0; font: inherit; font-size: 22px; text-align: center; border: 0; border-radius: 14px; background: #2a1d20; color: #fbeee9; }
+  #sOk { background: #d8402a; font-weight: 700; padding: 13px 22px; } #sOff[hidden], #toSleep[hidden] { display: none; }
   .sw { font-size: 14px; min-height: 40px; padding: 8px 14px; } #toRemote[hidden] { display: none; }
 </style>
 </head>
@@ -47,7 +53,16 @@
   <div><span id="rNum">—</span><span id="rMsg">з'єднуюсь…</span></div>
   <button class="k" id="rDown">−</button>
   <button id="rMute">Без звуку</button>
-  <button class="sw" id="toSquats">Присідання</button>
+  <div class="seg" style="grid-template-columns:1fr 1fr"><button class="sw" id="toSleep" hidden>Сон</button><button class="sw" id="toSquats" style="grid-column:auto">Присідання</button></div>
+</div>
+<div id="sleep">
+  <h1 id="sTitle">Сон комп'ютера</h1>
+  <p class="cap" id="sState">Через скільки заснути?</p>
+  <div class="two" id="sPre"></div>
+  <div class="own"><input id="mins" inputmode="numeric" maxlength="7" placeholder="хвилини" autocomplete="off"><button id="sOk">Заснути</button></div>
+  <button id="sOff" hidden>Скасувати таймер</button>
+  <p class="cap">Розбудити комп'ютер з телефона не вийде.</p>
+  <button class="sw" id="sBack">← Пульт гучності</button>
 </div>
 <div id="squats">
   <header><h1>10 присідань для Rayne</h1><p id="msg">Тримай телефон перед собою обома руками. Присідай, а Rayne повторюватиме за тобою.</p><div id="code" hidden></div></header>
@@ -310,7 +325,24 @@ let prevT = 0; (function loop(t) { let dt = Math.min(0.05, (t - prevT) / 1000 ||
   const enc = new TextEncoder(), dec = new TextDecoder(), me = Math.random().toString(36).slice(2, 10);
   const baseMsg = $('msg').textContent;
   let ws = null, key = null, topicBase = '', ready = false, retry = 0, sid = '', n = 0, heard = 0, asked = 0, acc = new Uint8Array(0), manual = false, shownFit = '';
-  const view = (r) => { document.body.classList.toggle('remote', r); if (!r) window.dispatchEvent(new Event('resize')); };
+  const view = (r) => { document.body.classList.remove('sleep'); document.body.classList.toggle('remote', r); if (!r) window.dispatchEvent(new Event('resize')); };
+  const toast = (t) => { $('sState').textContent = t; toastT = Date.now(); };
+  let toastT = 0, preKey = '', taps = [];
+  const fmt = (m) => m < 60 ? m + ' хв' : Math.floor(m / 60) + ' год' + (m % 60 ? ' ' + m % 60 + ' хв' : '');
+  const sleep = (v) => { if (!sid || Date.now() - heard > 12000) return toast('Комп\'ютер не відповідає'); send(v === null ? { d: 'sleepoff', sid, c: me, n: ++n } : { d: 'sleep', v, sid, c: me, n: ++n }); toast('Передано'); if (navigator.vibrate) navigator.vibrate(15); };
+  $('toSleep').onclick = () => { manual = true; document.body.classList.remove('remote'); document.body.classList.add('sleep'); };
+  $('sBack').onclick = () => view(true);
+  $('sOk').onclick = () => { const v = $('mins').value.trim(); if (!v) return; sleep(v); $('mins').value = ''; $('mins').blur(); };
+  $('mins').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('sOk').click(); });
+  $('sOff').onclick = () => sleep(null);
+  $('sTitle').onclick = () => { taps = taps.filter((t) => Date.now() - t < 1500).concat(Date.now()); if (taps.length >= 3) { taps = []; const i = $('mins'); i.blur(); i.inputMode = i.inputMode === 'numeric' ? 'text' : 'numeric'; i.focus(); } };
+  function sleepState(s) {
+    if (!Array.isArray(s.presets)) return;                   // стара програма на комп'ютері — кнопки «Сон» нема
+    $('toSleep').hidden = false;
+    if (preKey !== String(s.presets)) { preKey = String(s.presets); $('sPre').replaceChildren(...s.presets.map((m) => { const b = document.createElement('button'); b.textContent = fmt(+m); b.onclick = () => sleep(String(+m)); return b; })); }
+    $('sOff').hidden = !(s.timer > 0);
+    if (Date.now() - toastT > 2500) $('sState').textContent = s.timer > 0 ? 'Засне через ' + fmt(+s.timer) : 'Через скільки заснути?';
+  }
   $('toRemote').hidden = false; view(!/k=/.test(location.hash));
   $('toSquats').onclick = () => { manual = true; view(false); };
   $('toRemote').onclick = () => { manual = true; if (running) stop(); view(true); };
@@ -337,6 +369,7 @@ let prevT = 0; (function loop(t) { let dt = Math.min(0.05, (t - prevT) / 1000 ||
     heard = Date.now(); if (s.sid !== sid) { sid = s.sid; n = 0; send({ d: 'hello', sid }); }   // одразу даємо знати, що ми тут
     $('rNum').textContent = s.level == null ? '—' : s.level; $('rMsg').textContent = s.mute ? 'вимкнено' : '%';
     $('rMute').classList.toggle('muted', s.mute); $('rMute').textContent = s.mute ? 'Увімкнути звук' : 'Без звуку';
+    sleepState(s);
     const fit = /^[A-Z0-9]{4,12}$/.test(s.fit || '') ? s.fit : '';
     if (fit !== shownFit) {
       shownFit = fit;
