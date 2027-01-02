@@ -240,6 +240,7 @@ const ray = {
   },
 };
 function fitCode(key) { let h = 2166136261; for (const c of 'rayne' + key) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619) >>> 0; } h ^= h >>> 15; return String((h >>> 0) % 10000).padStart(4, '0'); }
+let onFit = null;                                            // пульт під'єднаний: сам повідомить комп'ютер про присідання
 let pcFit = '';                                              // ключ, який прислав комп'ютер через пульт
 const fitKey = () => pcFit || (location.hash.match(/k=([A-Z0-9]{4,12})/) || [])[1];
 const GOAL = 10, $ = (id) => document.getElementById(id);
@@ -267,7 +268,7 @@ function onMotion(e) {
 }
 function finish() { stop(); ray.hop = 0; buzz([120, 80, 120, 80, 300]); beep(880, 0.6); $('go').textContent = 'Ще раз';
   const k = fitKey(); if (!k) { $('msg').textContent = 'Зараховано! Ти молодець 💪'; return; }
-  $('msg').textContent = 'Зараховано! Введи ці цифри на комп\'ютері:'; $('code').textContent = fitCode(k); $('code').hidden = false; }
+  $('msg').textContent = 'Зараховано! Введи ці цифри на комп\'ютері:'; $('code').textContent = fitCode(k); $('code').hidden = false; if (onFit) onFit(k); }
 function stop() { running = false; if (lock) { lock.release().catch(() => {}); lock = null; } $('go').textContent = 'Почати'; $('go').disabled = false; }
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 $('go').onclick = async () => {
@@ -322,17 +323,28 @@ let prevT = 0; (function loop(t) { let dt = Math.min(0.05, (t - prevT) / 1000 ||
     const iv = crypto.getRandomValues(new Uint8Array(12)), c = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc.encode('c') }, key, enc.encode(JSON.stringify(obj)));
     if (ready) ws.send(packet(0x30, cat(str(topicBase + '/c'), iv, new Uint8Array(c))));
   }
+  let doneKey = '', doneT = 0;
+  onFit = (k) => {                                          // кажемо «готово», доки комп'ютер не відповість; цифри — запасний варіант
+    doneKey = k; let tries = 0; clearInterval(doneT);
+    $('msg').textContent = 'Зараховано! Комп\'ютер має розблокуватись сам. Якщо ні, введи ці цифри:';
+    const go = () => { if (++tries > 8) return clearInterval(doneT); if (sid) send({ d: 'done', sid, c: me, n: ++n, key: k }); else hello(); };
+    go(); doneT = setInterval(go, 1500);
+  };
   const cmd = (d) => { if (!sid) return hello(); send({ d, sid, c: me, n: ++n }); };
-  const hello = () => { asked = Date.now(); send({ d: 'hello' }); };
+  const hello = () => { asked = Date.now(); send({ d: 'hello', sid }); };
   async function state(buf) {
     let s; try { s = JSON.parse(dec.decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: buf.subarray(0, 12), additionalData: enc.encode('s') }, key, buf.subarray(12)))); } catch (e) { return; }
-    heard = Date.now(); if (s.sid !== sid) { sid = s.sid; n = 0; }
+    heard = Date.now(); if (s.sid !== sid) { sid = s.sid; n = 0; send({ d: 'hello', sid }); }   // одразу даємо знати, що ми тут
     $('rNum').textContent = s.level == null ? '—' : s.level; $('rMsg').textContent = s.mute ? 'вимкнено' : '%';
     $('rMute').classList.toggle('muted', s.mute); $('rMute').textContent = s.mute ? 'Увімкнути звук' : 'Без звуку';
     const fit = /^[A-Z0-9]{4,12}$/.test(s.fit || '') ? s.fit : '';
     if (fit !== shownFit) {
       shownFit = fit;
       if (fit) { pcFit = fit; manual = false; view(false); $('code').hidden = true; $('go').textContent = 'Почати'; $('msg').textContent = 'Rayne кличе присідати! Тисни «Почати».'; if (navigator.vibrate) navigator.vibrate([150, 80, 150]); }
+      else if (doneKey) {                                 // комп'ютер прийняв присідання
+        doneKey = ''; clearInterval(doneT); pcFit = ''; $('code').hidden = true; $('msg').textContent = 'Зараховано! Комп\'ютер розблоковано 💪';
+        if (!manual) setTimeout(() => { if (!shownFit && !running) view(true); }, 3500);
+      }
       else if (!running) { pcFit = ''; $('msg').textContent = baseMsg; if (!manual) setTimeout(() => { if (!shownFit && !running) { $('code').hidden = true; view(true); } }, 2500); }
     }
   }
